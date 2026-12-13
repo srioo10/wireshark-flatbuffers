@@ -1,0 +1,18 @@
+{
+  pos: { x: 1.5, y: 2.0, z: -3.25 },
+  hp: 300,
+  name: "Orc",
+  inventory: [0, 1, 2, 3, 255],
+  color: "Green",
+  weapons: [ { name: "Sword", damage: 3 }, { name: "Axe", damage: 5 } ],
+  equipped_type: "Weapon",
+  equipped: { name: "Bow", damage: 7 },
+  path: [ { x: 1, y: 2, z: 3 }, { x: 4, y: 5, z: 6 } ],
+  tags: [ "green", "angry" ],
+  scores: [ -1, 42, 1000000 ],
+  friendly: true,
+  big: 18446744073709551615,
+  ratio: 0.125,
+  colors: [ "Red", "Blue" ],
+  boss: { name: "Warlord", hp: 900, equipped_type: "Shield", equipped: { strength: 11 } }
+}

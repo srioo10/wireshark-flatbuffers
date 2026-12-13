@@ -1,0 +1,34 @@
+namespace Example;
+
+enum Color : byte { Red = 0, Green, Blue = 2 }
+
+struct Vec3 { x: float; y: float; z: float; }
+
+table Weapon { name: string; damage: short; }
+
+table Shield { strength: int; }
+
+union Equipment { Weapon, Shield }
+
+table Monster {
+  pos: Vec3;
+  mana: short = 150;
+  hp: short = 100;
+  name: string;
+  inventory: [ubyte];
+  color: Color = Blue;
+  weapons: [Weapon];
+  equipped: Equipment;
+  path: [Vec3];
+  tags: [string];
+  scores: [int];
+  friendly: bool = false;
+  big: ulong;
+  ratio: double;
+  colors: [Color];
+  boss: Monster;
+  minions: [Monster];
+}
+
+root_type Monster;
+file_identifier "MONS";

@@ -2,26 +2,11 @@
 
 A Wireshark dissector that decodes FlatBuffers payloads. It reads the schema at run time from a `.bfbs` file, the binary schema that `flatc --binary --schema` writes. You don't generate any code per schema.
 
-This is a local prototype. It builds as an out-of-tree C plugin against the Wireshark 4.6 that Fedora ships. The code is laid out so it can move into `epan/dissectors` later.
+This is a prototype. It builds as an out-of-tree C plugin against Wireshark 4.6. The code is laid out so it can move into `epan/dissectors` later.
 
 ## Build and test
 
-```
-make WS_INC=/path/to/include/wireshark      # or plain `make` with wireshark-devel installed
-FLATC=/path/to/flatc make test
-```
-
-`wireshark-devel` was not installed on this laptop. To get the headers without installing a system package, I unpacked the RPM into a scratch folder:
-
-```
-dnf download wireshark-devel-$(rpm -q --qf '%{VERSION}-%{RELEASE}' wireshark-cli)
-rpm2cpio wireshark-devel-*.x86_64.rpm | cpio -idm
-make WS_INC=$PWD/usr/include/wireshark
-```
-
-The plugin does not link against libwireshark. Its symbols resolve when tshark or Wireshark loads it. To use it day to day, run `make install` (it copies `fbf.so` to `~/.local/lib/wireshark/plugins/4.6/epan/`). Then set the `fbf.bfbs_file` preference and a UDP port (Decode As, or `-o fbf.udp.port:7777`).
-
-The tests point `WIRESHARK_PLUGIN_DIR` and `WIRESHARK_CONFIG_DIR` at the build folder. Your own Wireshark setup is never touched.
+See the README. While developing, `wireshark-devel` was not installed on this laptop, so the headers came from the RPM unpacked into a scratch folder (`dnf download wireshark-devel`, `rpm2cpio ... | cpio -idm`) and `make WS_INC=$PWD/usr/include/wireshark`.
 
 ## The wire format in short
 

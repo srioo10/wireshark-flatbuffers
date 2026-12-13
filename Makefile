@@ -1,11 +1,11 @@
 # Out-of-tree build against an installed Wireshark.
-# WS_INC: Wireshark headers. With wireshark-devel installed, pkg-config finds them.
-# Without it, point WS_INC at an unpacked wireshark-devel RPM (see NOTES.md).
-WS_INC ?= $(shell pkg-config --variable=includedir wireshark 2>/dev/null)/wireshark
+# Wireshark headers come from pkg-config (wireshark-devel / libwireshark-dev).
+# To build against headers somewhere else, pass WS_INC=/path/to/include/wireshark.
+WS_CFLAGS := $(if $(WS_INC),-I$(WS_INC) $(shell pkg-config --cflags glib-2.0),$(shell pkg-config --cflags wireshark))
 WS_VER ?= $(shell tshark --version | sed -n '1s/.* \([0-9]*\.[0-9]*\)\..*/\1/p')
 
 CFLAGS ?= -O2 -g
-CFLAGS += -std=gnu11 -fPIC -Wall -Wextra -Wno-unused-parameter -I$(WS_INC) $(shell pkg-config --cflags glib-2.0)
+CFLAGS += -std=gnu11 -fPIC -Wall -Wextra -Wno-unused-parameter $(WS_CFLAGS)
 # Symbols resolve against the libwireshark already loaded by the host program.
 LDFLAGS += -shared
 

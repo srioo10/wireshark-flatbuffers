@@ -3,7 +3,9 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
+#if __has_include("config.h")  // Debian and Ubuntu do not install it
 #include "config.h"
+#endif
 
 #include <epan/packet.h>
 #include <wsutil/plugins.h>

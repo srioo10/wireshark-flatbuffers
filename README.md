@@ -86,13 +86,13 @@ Packets and schemas are both treated as untrusted. Every read is bounds-checked,
 make test         # needs tshark, flatc and python3 with scapy
 ```
 
-`tests/run_tests.sh` encodes the fixtures with `flatc`, wraps them in pcaps, runs `tshark` with the freshly built plugin and checks its output: 48 checks, including 2000 randomly mutated buffers and 60 mutated schemas that must not raise a Wireshark exception. The tests use their own plugin and config folders, so your own Wireshark setup is not touched. CI runs them on Ubuntu on every push.
+`tests/run_tests.sh` encodes the fixtures with `flatc`, wraps them in pcaps, runs `tshark` with the freshly built plugin and checks its output: 52 checks, including 2000 randomly mutated buffers, 60 mutated schemas, a schema whose struct holds itself, and a packet built to multiply warnings, that must not raise a Wireshark exception. The tests use their own plugin and config folders, so your own Wireshark setup is not touched. CI runs them on Ubuntu on every push.
 
 ## Limits
 
 - `.fbs` text schemas are not read. Run `flatc --binary --schema` first.
 - Absent fields are not shown with their default values.
-- Not supported yet: vectors of unions, unions of strings or structs, 64-bit vectors and offsets, size-prefixed buffers, enums with 64-bit underlying types (shown as plain numbers).
+- Not supported yet: vectors of unions, unions of strings, 64-bit vectors and offsets, size-prefixed buffers, enums with 64-bit underlying types (shown as plain numbers).
 - One schema at a time. UDP only, one buffer per datagram, no TCP framing.
 - Tested with tshark 4.6 on Fedora 44 and Ubuntu (CI). Not tried in the Wireshark GUI, on Windows or on macOS.
 

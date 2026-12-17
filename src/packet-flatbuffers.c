@@ -191,8 +191,10 @@ static void walk_table(walk_t *w, proto_tree *tree, const fbs_object *o, uint32_
 static bool budget(walk_t *w, proto_tree *tree, uint32_t pos)
 {
     if (w->items < FBF_MAX_ITEMS) return w->items++, true;
-    if (w->items++ == FBF_MAX_ITEMS)
+    if (w->items == FBF_MAX_ITEMS) {   /* stops counting here, so it cannot wrap */
+        w->items++;
         proto_tree_add_expert(tree, w->pinfo, &ei_fbf_items, w->tvb, pos, 0);
+    }
     return false;
 }
 
@@ -203,6 +205,7 @@ static proto_item *add(walk_t *w, proto_tree *tree, int hf, uint32_t pos, uint32
 
 static void bad(walk_t *w, proto_tree *tree, fb_res r, uint32_t pos, const char *what)
 {
+    if (!budget(w, tree, pos)) return;   /* warnings count too, or shared offsets make millions */
     proto_tree_add_expert_format(tree, w->pinfo, r == FB_BAD_VTABLE ? &ei_fbf_bad_vtable : &ei_fbf_bad_offset,
                                  w->tvb, pos, 0, "%s at offset %u", what, pos);
 }
@@ -210,12 +213,12 @@ static void bad(walk_t *w, proto_tree *tree, fb_res r, uint32_t pos, const char 
 static bool enter(walk_t *w, proto_tree *tree, uint32_t pos, bool is_table)
 {
     if (w->depth >= FBF_MAX_DEPTH) {
-        proto_tree_add_expert(tree, w->pinfo, &ei_fbf_depth, w->tvb, pos, 0);
+        if (budget(w, tree, pos)) proto_tree_add_expert(tree, w->pinfo, &ei_fbf_depth, w->tvb, pos, 0);
         return false;
     }
     for (unsigned i = 0; is_table && i < w->depth; i++)
         if (w->path[i] == pos) {
-            proto_tree_add_expert_format(tree, w->pinfo, &ei_fbf_loop, w->tvb, pos, 0,
+            if (budget(w, tree, pos)) proto_tree_add_expert_format(tree, w->pinfo, &ei_fbf_loop, w->tvb, pos, 0,
                                          "Table at offset %u contains itself", pos);
             return false;
         }
@@ -230,7 +233,7 @@ static void walk_struct(walk_t *w, proto_tree *tree, const fbs_object *o, uint32
     proto_tree *st = proto_item_add_subtree(ti, ett_fbf_table);
 
     /* loader checked every field fits in bytesize, caller checked bytesize fits */
-    for (unsigned i = 0; i < o->nfields; i++) {
+    for (unsigned i = 0; i < o->nfields && w->items <= FBF_MAX_ITEMS; i++) {
         const fbs_field *f = &o->fields[i];
         uint32_t fpos = pos + f->offset;
         uint8_t base = f->type.base == FBS_ARRAY ? f->type.element : f->type.base;
@@ -241,7 +244,7 @@ static void walk_struct(walk_t *w, proto_tree *tree, const fbs_object *o, uint32
             add(w, st, f->hf, fpos, count, ENC_NA);
             continue;
         }
-        for (unsigned k = 0; k < count; k++) {
+        for (unsigned k = 0; k < count && w->items <= FBF_MAX_ITEMS; k++) {
             if (base == FBS_OBJ)
                 walk_struct(w, st, &schema->objects[f->type.index], fpos + k * esize, f->hf);
             else
@@ -268,7 +271,7 @@ static void walk_value(walk_t *w, proto_tree *tree, uint8_t base, int32_t index,
         if ((r = fb_deref(&w->b, pos, &tgt)) != FB_PRESENT) bad(w, tree, r, pos, "Bad table offset");
         else walk_table(w, tree, &schema->objects[index], tgt, hf);
     } else {
-        proto_tree_add_expert(tree, w->pinfo, &ei_fbf_unsupported, w->tvb, pos, 4);
+        if (budget(w, tree, pos)) proto_tree_add_expert(tree, w->pinfo, &ei_fbf_unsupported, w->tvb, pos, 4);
     }
 }
 
@@ -280,7 +283,7 @@ static void walk_vector(walk_t *w, proto_tree *tree, const fbs_field *f, uint32_
     fb_res r;
 
     if (e == FBS_UNION || e == FBS_UTYPE) {    /* needs the parallel _type vector */
-        proto_tree_add_expert(tree, w->pinfo, &ei_fbf_unsupported, w->tvb, pos, 4);
+        if (budget(w, tree, pos)) proto_tree_add_expert(tree, w->pinfo, &ei_fbf_unsupported, w->tvb, pos, 4);
         return;
     }
     if ((r = fb_vector(&w->b, pos, esize, &start, &count)) != FB_PRESENT) {
@@ -291,6 +294,7 @@ static void walk_vector(walk_t *w, proto_tree *tree, const fbs_field *f, uint32_
         add(w, tree, f->hf, start, count, ENC_NA);
         return;
     }
+    if (!budget(w, tree, pos)) return;
     proto_tree *vt = proto_tree_add_subtree_format(tree, w->tvb, start - 4, 4 + count * esize,
                                                    ett_fbf_vector, NULL, "%s [%u]", f->name, count);
     for (uint32_t i = 0; i < count && w->items <= FBF_MAX_ITEMS; i++)
@@ -308,8 +312,18 @@ static void walk_union(walk_t *w, proto_tree *tree, const fb_table *t, const fbs
         fb_u8(&w->b, tpos, &type);
     ev = fbs_enum_find(&schema->enums[f->type.index], type);
     if (!ev || ev->union_type.base != FBS_OBJ) {
+        if (!budget(w, tree, pos)) return;
         proto_tree_add_expert_format(tree, w->pinfo, &ei_fbf_unsupported, w->tvb, pos, 4,
                                      "Union %s: type %u not decodable", f->name, type);
+        return;
+    }
+    const fbs_object *o = &schema->objects[ev->union_type.index];
+    if (o->is_struct) {   /* a struct in a union sits behind an offset, unlike a struct field */
+        uint32_t tgt;
+        fb_res r = fb_deref(&w->b, pos, &tgt);
+        if (r == FB_PRESENT && (uint64_t)tgt + o->bytesize > w->b.len) r = FB_BAD_OFFSET;
+        if (r != FB_PRESENT) bad(w, tree, r, pos, "Bad struct offset");
+        else walk_struct(w, tree, o, tgt, f->hf);
         return;
     }
     walk_value(w, tree, FBS_OBJ, ev->union_type.index, f->hf, pos);

@@ -2,9 +2,9 @@
 """Build test pcaps from the flatc outputs in OUT.
 
 usage: make_cases.py OUT
-Reads OUT/monster.bin, OUT/weapon.bin, OUT/deep.bin, OUT/monster.bfbs.
+Reads OUT/monster.bin, OUT/weapon.bin, OUT/deep.bin, OUT/monster.bfbs, OUT/structs.bin, OUT/structs.bfbs.
 Writes OUT/cases.pcap (one packet per case, order = CASES), OUT/fuzz.pcap,
-OUT/bad.bfbs.
+OUT/bad.bfbs, OUT/structs.pcap, OUT/cycle.bfbs.
 """
 import random
 import struct
@@ -44,6 +44,29 @@ def blowup(levels=8, fan=10):
     return bytes(buf)
 
 
+def fanout(depth=31, n=4000):
+    """A chain of boss tables down to depth, then n entries that all point at one table whose own n entries
+    all point at a table one level too deep. Each refusal there is an item, so n*n of them unless counted."""
+    buf = bytearray(struct.pack("<I", 0) + b"MONS")
+    vt = len(buf)
+    buf += struct.pack("<HH", 40, 12) + bytes(36)
+    struct.pack_into("<H", buf, vt + 4 + 2 * 16, 4)    # boss (the union before it takes two ids)
+    struct.pack_into("<H", buf, vt + 4 + 2 * 17, 8)    # minions
+    table = lambda: (len(buf), buf.extend(struct.pack("<i", len(buf) - vt) + bytes(8)))[0]
+    vector = lambda n: (len(buf), buf.extend(struct.pack("<I", n) + bytes(4 * n)))[0]
+    link = lambda at, to: struct.pack_into("<I", buf, at, to - at)    # offsets only point forward
+    chain = [table() for _ in range(depth)]
+    v1 = vector(n); x = table(); v2 = vector(n); y = table(); empty = vector(0)
+    link(0, chain[0])
+    for a, b in zip(chain, chain[1:]):
+        link(a + 4, b); link(a + 8, empty)
+    link(chain[-1] + 4, x); link(chain[-1] + 8, v1)
+    link(x + 4, y); link(x + 8, v2)
+    link(y + 4, empty); link(y + 8, empty)
+    for i in range(n): link(v1 + 4 + 4 * i, x); link(v2 + 4 + 4 * i, y)
+    return bytes(buf)
+
+
 root = struct.unpack_from("<I", good)[0]
 # Each case: (name, udp dport, payload). run_tests.sh relies on this order.
 CASES = [
@@ -61,6 +84,7 @@ CASES = [
     ("blowup", 7777, blowup()),
     ("ident_mismatch", 7777, good[:4] + b"XXXX" + good[8:]),
     ("short", 7777, good[:5]),
+    ("fanout", 7777, fanout()),
 ]
 
 
@@ -81,6 +105,37 @@ for _ in range(2000):
         b[rng.randrange(len(b))] = rng.randrange(256)
     fuzz.append(pkt(7777, bytes(b[: rng.randint(0, len(b))] if rng.random() < 0.2 else b)))
 wrpcap(f"{out}/fuzz.pcap", fuzz)
+
+def field(buf, table, fid):
+    """Where field fid of the table at table sits, or None if absent."""
+    vt = table - struct.unpack_from("<i", buf, table)[0]
+    vlen = struct.unpack_from("<H", buf, vt)[0]
+    off = struct.unpack_from("<H", buf, vt + 4 + 2 * fid)[0] if 4 + 2 * fid < vlen else 0
+    return table + off if off else None
+
+
+def deref(buf, at): return at + struct.unpack_from("<I", buf, at)[0]
+
+
+def objects(buf):
+    v = deref(buf, field(buf, deref(buf, 0), 0))
+    for i in range(struct.unpack_from("<I", buf, v)[0]):
+        o = deref(buf, v + 4 + 4 * i)
+        name = deref(buf, field(buf, o, 0))
+        yield i, buf[name + 4:name + 4 + struct.unpack_from("<I", buf, name)[0]].decode(), o
+
+
+# A schema where struct Pair holds two copies of itself at offset 0: legal sizes, endless nesting.
+s = bytearray(rd("structs.bfbs"))
+pair = next(i for i, n, _ in objects(s) if n == "T.Pair")
+o = next(o for _, n, o in objects(s) if n == "T.Pair")
+fv = deref(s, field(s, o, 1))
+for j in range(struct.unpack_from("<I", s, fv)[0]):
+    f = deref(s, fv + 4 + 4 * j)
+    struct.pack_into("<i", s, field(s, deref(s, field(s, f, 1)), 2), pair)
+    if field(s, f, 3): struct.pack_into("<H", s, field(s, f, 3), 0)
+open(f"{out}/cycle.bfbs", "wb").write(s)
+wrpcap(f"{out}/structs.pcap", [pkt(7777, rd("structs.bin"))])
 
 # A schema file cut in half: loading must fail cleanly.
 bfbs = rd("monster.bfbs")

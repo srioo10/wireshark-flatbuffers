@@ -21,6 +21,8 @@ rm -rf "$OUT" && mkdir -p "$OUT/config" || exit 2
 "$FLATC" -b --root-type Example.Weapon -o $OUT tests/monster.fbs tests/weapon.json &&
 python3 -c 'print("{name:\"d\",boss:" * 40 + "{hp:1}" + "}" * 40)' > $OUT/deep.json &&
 "$FLATC" -b -o $OUT tests/monster.fbs $OUT/deep.json &&
+"$FLATC" --binary --schema -o $OUT tests/structs.fbs &&
+"$FLATC" -b -o $OUT tests/structs.fbs tests/structs.json &&
 python3 tests/make_cases.py $OUT || { echo "fixture generation failed"; exit 2; }
 
 pass=0 fail=0
@@ -121,6 +123,18 @@ check "no tvb exceptions in cases" "" \
 # test the test: DNS on these bytes does throw, so the filter can see exceptions
 has "exception filter works" "1" \
     "$(ts -r $OUT/cases.pcap -d udp.port==7777,dns -Y "$EXC" -T fields -e frame.number)"
+
+secs() { local t=$SECONDS; "$@" >/dev/null 2>&1; echo $((SECONDS - t)); }
+fan=$(frame fanout)
+has "fan-out at the depth limit is counted" "Item limit reached" "$(experts fanout)"
+check "fan-out at the depth limit is quick" "yes" \
+    "$( (( $(secs ts -o fbf.bfbs_file:$SCHEMA -r $OUT/cases.pcap -Y "frame.number==$fan" -V) < 10 )) && echo yes)"
+
+echo "== struct schemas"
+S2=$OUT/structs.bfbs
+sf() { ts -o fbf.bfbs_file:$1 -r $OUT/structs.pcap -T fields -E occurrence=a -E aggregator=, -E separator='|' "${@:2}"; }
+check "struct as a union member" "1,3,7|2,4,9" "$(sf $S2 -e fbf.T.In.x -e fbf.T.In.y)"
+check "a struct that holds itself ends quickly" "yes" "$( (( $(secs sf $OUT/cycle.bfbs -V) < 10 )) && echo yes)"
 
 echo "== fuzz"
 start=$(date +%s)

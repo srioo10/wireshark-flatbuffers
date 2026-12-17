@@ -1,0 +1,11 @@
+namespace T;
+
+struct In { x: int; y: int; }
+
+struct Pair { a: In; b: In; }
+
+union U { In }
+
+table R { p: Pair; u: U; }
+
+root_type R;

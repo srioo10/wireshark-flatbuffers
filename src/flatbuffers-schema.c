@@ -235,6 +235,7 @@ static int cmp_offset(const void *a, const void *b)
     return (int)((const fbs_field *)a)->offset - (int)((const fbs_field *)b)->offset;
 }
 
+#define FBS_MAX_ENTRIES (1u << 20)
 #define FAIL(...) do { *err = g_strdup_printf(__VA_ARGS__); goto fail; } while (0)
 
 fbs_schema *fbs_schema_load(const uint8_t *data, size_t len, char **err)
@@ -243,6 +244,7 @@ fbs_schema *fbs_schema_load(const uint8_t *data, size_t len, char **err)
     fbs_schema *s = g_new0(fbs_schema, 1);
     fb_table st, t, ft, tt;
     uint32_t root, ostart, estart, fstart, vstart, n;
+    uint64_t copied = 0;   /* names and fields copied out; shared vectors could otherwise turn 4 MB into gigabytes */
     uint64_t v;
     bool present;
     char *str;
@@ -272,6 +274,7 @@ fbs_schema *fbs_schema_load(const uint8_t *data, size_t len, char **err)
         if (!r_table(&b, &t, 3, &tt, &present) || !present || !r_type(&b, &tt, &e->underlying))
             FAIL("bad underlying type in enum %s", e->name);
         if (!r_vector(&b, &t, 1, &vstart, &n)) FAIL("bad values in enum %s", e->name);
+        if ((copied += n) > FBS_MAX_ENTRIES) FAIL("schema too large");
         e->nvals = n;
         e->vals = g_new0(fbs_enumval, n);
         /* EnumVal: name 0, value 1, union_type 3 */
@@ -298,6 +301,7 @@ fbs_schema *fbs_schema_load(const uint8_t *data, size_t len, char **err)
         o->bytesize = (uint32_t)v;
         if (o->is_struct && (int32_t)o->bytesize <= 0) FAIL("bad struct size in %s", o->name);
         if (!r_vector(&b, &t, 1, &fstart, &n)) FAIL("bad fields in %s", o->name);
+        if ((copied += n) > FBS_MAX_ENTRIES) FAIL("schema too large");
         o->nfields = n;
         o->fields = g_new0(fbs_field, n);
         /* Field: name 0, type 1, id 2, offset 3 */

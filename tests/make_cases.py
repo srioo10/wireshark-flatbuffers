@@ -2,15 +2,16 @@
 """Build test pcaps from the flatc outputs in OUT.
 
 usage: make_cases.py OUT
-Reads OUT/monster.bin, OUT/weapon.bin, OUT/deep.bin, OUT/monster.bfbs, OUT/structs.bin, OUT/structs.bfbs.
+Reads OUT/monster.bin, OUT/weapon.bin, OUT/deep.bin, OUT/monster.bfbs, OUT/structs.bin, OUT/structs.bfbs, OUT/unions.bin.
 Writes OUT/cases.pcap (one packet per case, order = CASES), OUT/fuzz.pcap,
-OUT/bad.bfbs, OUT/structs.pcap, OUT/cycle.bfbs.
+OUT/bad.bfbs, OUT/structs.pcap, OUT/cycle.bfbs,
+OUT/unions.pcap, OUT/stream.pcap, OUT/prefixed.pcap.
 """
 import random
 import struct
 import sys
 
-from scapy.all import IP, UDP, Raw, wrpcap
+from scapy.all import IP, TCP, UDP, Raw, wrpcap
 
 out = sys.argv[1]
 rd = lambda name: open(f"{out}/{name}", "rb").read()
@@ -98,13 +99,15 @@ with open(f"{out}/cases.txt", "w") as f:
 
 # Random byte mutations of the good buffer: must never crash or hang.
 rng = random.Random(1)
-fuzz = []
-for _ in range(2000):
-    b = bytearray(good)
+fuzz, unions = [], rd("unions.bin")
+for i in range(3000):
+    if i == 2000: wrpcap(f"{out}/fuzz.pcap", fuzz); fuzz = []        # then 1000 of the one with unions
+    b = bytearray(good if i < 2000 else unions)
     for _ in range(rng.randint(1, 8)):
         b[rng.randrange(len(b))] = rng.randrange(256)
     fuzz.append(pkt(7777, bytes(b[: rng.randint(0, len(b))] if rng.random() < 0.2 else b)))
-wrpcap(f"{out}/fuzz.pcap", fuzz)
+wrpcap(f"{out}/fuzz_unions.pcap", fuzz)
+
 
 def field(buf, table, fid):
     """Where field fid of the table at table sits, or None if absent."""
@@ -136,6 +139,17 @@ for j in range(struct.unpack_from("<I", s, fv)[0]):
     if field(s, f, 3): struct.pack_into("<H", s, field(s, f, 3), 0)
 open(f"{out}/cycle.bfbs", "wb").write(s)
 wrpcap(f"{out}/structs.pcap", [pkt(7777, rd("structs.bin"))])
+
+wrpcap(f"{out}/unions.pcap", [pkt(7777, rd("unions.bin"))])
+
+# Three buffers with their size in front, sent as one TCP stream and cut at places that suit nobody, the first one inside a size.
+# Then a size that makes no sense.
+sized = lambda b: struct.pack("<I", len(b)) + b
+stream = sized(good) + sized(deep) + sized(good); cuts = [0, 2, 100, len(good) + 6, len(stream) - 30, len(stream)]
+parts = [stream[a:b] for a, b in zip(cuts, cuts[1:])] + [b"\xff" * 40]; seq, tcp = 1000, []
+for p in parts: tcp.append(IP(src="10.0.0.1", dst="10.0.0.2") / TCP(sport=40000, dport=7777, seq=seq, ack=1, flags="PA") / Raw(p)); seq += len(p)
+wrpcap(f"{out}/stream.pcap", tcp)
+wrpcap(f"{out}/prefixed.pcap", [pkt(7777, sized(good)), pkt(7777, sized(good) + b"tail"), pkt(7777, sized(good)[:80]), pkt(7777, b"\x05\x00")])
 
 # A schema file cut in half: loading must fail cleanly.
 bfbs = rd("monster.bfbs")

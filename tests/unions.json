@@ -1,0 +1,1 @@
+{ events_type: ["Hit", "Move", "Say", "Hit"], events: [ { damage: 5 }, { x: 1, y: 2 }, "ouch", { damage: 9 } ], last_type: "Say", last: "bye" }

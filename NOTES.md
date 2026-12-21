@@ -48,14 +48,15 @@ Safety rules. The payload is untrusted and so is the schema.
 - Vectors of scalars, strings, structs and tables. `[ubyte]` and `[byte]` show as a single bytes field.
 - Nested tables, including recursive ones like `boss: Monster`.
 - Enums show by name, and filters accept the name (`fbf.Example.Monster.color == "Green"`).
-- Unions whose member is a table.
+- Unions of tables, structs and strings, and vectors of them.
+- Size-prefixed buffers, and TCP streams of them.
+- Fields left out because they had their default value (`fbf.show_defaults`).
 - A UDP port preference, the `fbf` dissector handle with a root type passed as `data`, and the `fbf.raw` fallback.
 
 ## What's missing
 
 - `.fbs` text schemas. Reading them needs a parser for the FlatBuffers grammar, probably with Lemon like other Wireshark grammars. That is the next phase. For now you run `flatc --binary --schema` yourself.
-- Absent fields are not shown with their default values. Protobuf has an `add_default_value` preference for this.
-- Vectors of unions, unions of strings or structs, 64-bit vectors and offsets (`Vector64`, `offset64`), and size-prefixed buffers.
+- 64-bit vectors and offsets (`Vector64`, `offset64`).
 - Enums with 64-bit underlying types show as plain numbers. They need `val64_string`.
 - Fields that a newer writer added (vtable longer than the schema knows) are skipped silently.
 - Alignment is not checked. Misaligned data still decodes.

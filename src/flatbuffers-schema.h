@@ -44,6 +44,9 @@ typedef struct {
     fbs_type type;
     uint16_t id;
     uint16_t offset;        /* vtable offset for tables, byte offset for structs */
+    int64_t def_int;        /* the value an absent scalar has */
+    double def_real;
+    bool optional;          /* "= null": absent means no value, not the default */
     int hf;                 /* filter field id, owned by the dissector */
 } fbs_field;
 

@@ -1,0 +1,18 @@
+namespace V;
+
+table Hit { damage: int; }
+
+struct Move { x: int; y: int; }
+
+union Event { Hit, Move, Say: string }
+
+table Log {
+  events: [Event];
+  last: Event;
+  speed: float = 2.5;
+  lives: ubyte = 3;
+  luck: int = null;
+  debt: long = -5;
+}
+
+root_type Log;

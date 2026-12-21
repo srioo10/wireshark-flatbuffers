@@ -11,6 +11,7 @@
 #include <epan/packet.h>
 #include <epan/prefs.h>
 #include <epan/expert.h>
+#include <epan/dissectors/packet-tcp.h>
 #include <wsutil/file_util.h>
 #include <wsutil/report_message.h>
 
@@ -26,6 +27,7 @@ static int proto_fbf;
 static int hf_fbf_raw;
 static int hf_fbf_root_offset;
 static int hf_fbf_file_ident;
+static int hf_fbf_size;
 
 static int ett_fbf;
 static int ett_fbf_table;
@@ -41,9 +43,12 @@ static expert_field ei_fbf_ident;
 static expert_field ei_fbf_unsupported;
 
 static dissector_handle_t fbf_handle;
+static dissector_handle_t fbf_tcp_handle;
 
 static const char *pref_bfbs_path = "";
 static const char *pref_root_type = "";
+static bool pref_defaults;
+static bool pref_prefixed;
 
 static char *loaded_path;           /* path the current schema came from */
 static fbs_schema *schema;
@@ -275,17 +280,21 @@ static void walk_value(walk_t *w, proto_tree *tree, uint8_t base, int32_t index,
     }
 }
 
-static void walk_vector(walk_t *w, proto_tree *tree, const fbs_field *f, uint32_t pos)
+static void walk_union(walk_t *w, proto_tree *tree, const fbs_field *f, uint8_t type, uint32_t pos);
+
+static void walk_vector(walk_t *w, proto_tree *tree, const fb_table *t, const fbs_field *f, uint32_t pos)
 {
     uint8_t e = f->type.element;
     uint32_t esize = fbs_inline_size(schema, e, f->type.index);
     uint32_t start, count;
     fb_res r;
 
-    if (e == FBS_UNION || e == FBS_UTYPE) {    /* needs the parallel _type vector */
-        if (budget(w, tree, pos)) proto_tree_add_expert(tree, w->pinfo, &ei_fbf_unsupported, w->tvb, pos, 4);
-        return;
-    }
+    uint32_t tpos, types = 0, ntypes = 0;
+
+    /* the types of the members are in a vector of their own, one vtable slot before */
+    if (e == FBS_UNION && f->offset >= 6 && fb_slot(&w->b, t, f->offset - 2, 4, &tpos) == FB_PRESENT &&
+        fb_vector(&w->b, tpos, 1, &types, &ntypes) != FB_PRESENT)
+        ntypes = 0;
     if ((r = fb_vector(&w->b, pos, esize, &start, &count)) != FB_PRESENT) {
         bad(w, tree, r, pos, "Bad vector");
         return;
@@ -298,19 +307,28 @@ static void walk_vector(walk_t *w, proto_tree *tree, const fbs_field *f, uint32_
     proto_tree *vt = proto_tree_add_subtree_format(tree, w->tvb, start - 4, 4 + count * esize,
                                                    ett_fbf_vector, NULL, "%s [%u]", f->name, count);
     for (uint32_t i = 0; i < count && w->items <= FBF_MAX_ITEMS; i++)
-        walk_value(w, vt, e, f->type.index, f->hf, start + i * esize);
+        if (e == FBS_UNION) {
+            uint8_t type = 0;
+            if (i < ntypes) fb_u8(&w->b, types + i, &type);
+            walk_union(w, vt, f, type, start + i * esize);
+        } else
+            walk_value(w, vt, e, f->type.index, f->hf, start + i * esize);
 }
 
-static void walk_union(walk_t *w, proto_tree *tree, const fb_table *t, const fbs_field *f, uint32_t pos)
+/* A union value: type says which member it is, and its offset is at pos. */
+static void walk_union(walk_t *w, proto_tree *tree, const fbs_field *f, uint8_t type, uint32_t pos)
 {
-    uint32_t tpos;
-    uint8_t type = 0;
-    const fbs_enumval *ev;
+    const fbs_enumval *ev = fbs_enum_find(&schema->enums[f->type.index], type);
+    uint32_t start, len;
+    fb_res r;
 
-    /* the hidden <name>_type field sits in the vtable slot just before */
-    if (f->offset >= 6 && fb_slot(&w->b, t, f->offset - 2, 1, &tpos) == FB_PRESENT)
-        fb_u8(&w->b, tpos, &type);
-    ev = fbs_enum_find(&schema->enums[f->type.index], type);
+    if (ev && ev->union_type.base == FBS_STRING) {
+        if ((r = fb_string(&w->b, pos, &start, &len)) != FB_PRESENT) bad(w, tree, r, pos, "Bad string");
+        else if (budget(w, tree, pos))
+            proto_tree_add_none_format(tree, f->hf, w->tvb, start, len, "%s: %s", f->name,
+                                       tvb_get_string_enc(w->pinfo->pool, w->tvb, start, len, ENC_UTF_8));
+        return;
+    }
     if (!ev || ev->union_type.base != FBS_OBJ) {
         if (!budget(w, tree, pos)) return;
         proto_tree_add_expert_format(tree, w->pinfo, &ei_fbf_unsupported, w->tvb, pos, 4,
@@ -320,13 +338,32 @@ static void walk_union(walk_t *w, proto_tree *tree, const fb_table *t, const fbs
     const fbs_object *o = &schema->objects[ev->union_type.index];
     if (o->is_struct) {   /* a struct in a union sits behind an offset, unlike a struct field */
         uint32_t tgt;
-        fb_res r = fb_deref(&w->b, pos, &tgt);
+        r = fb_deref(&w->b, pos, &tgt);
         if (r == FB_PRESENT && (uint64_t)tgt + o->bytesize > w->b.len) r = FB_BAD_OFFSET;
         if (r != FB_PRESENT) bad(w, tree, r, pos, "Bad struct offset");
         else walk_struct(w, tree, o, tgt, f->hf);
         return;
     }
     walk_value(w, tree, FBS_OBJ, ev->union_type.index, f->hf, pos);
+}
+
+/* A field the sender left out. FlatBuffers never sends a value that equals the default, so this is what the receiver reads. */
+static void add_default(walk_t *w, proto_tree *tree, const fbs_field *f, uint32_t pos)
+{
+    proto_item *ti;
+
+    if (!fbs_scalar_size(f->type.base) || f->type.base == FBS_UTYPE || f->optional || !budget(w, tree, pos)) return;
+    switch (ft_for_base(f->type.base)) {
+    case FT_BOOLEAN: ti = proto_tree_add_boolean(tree, f->hf, w->tvb, pos, 0, f->def_int != 0); break;
+    case FT_INT8: case FT_INT16: case FT_INT32: ti = proto_tree_add_int(tree, f->hf, w->tvb, pos, 0, (int32_t)f->def_int); break;
+    case FT_INT64: ti = proto_tree_add_int64(tree, f->hf, w->tvb, pos, 0, f->def_int); break;
+    case FT_UINT64: ti = proto_tree_add_uint64(tree, f->hf, w->tvb, pos, 0, (uint64_t)f->def_int); break;
+    case FT_FLOAT: ti = proto_tree_add_float(tree, f->hf, w->tvb, pos, 0, (float)f->def_real); break;
+    case FT_DOUBLE: ti = proto_tree_add_double(tree, f->hf, w->tvb, pos, 0, f->def_real); break;
+    default: ti = proto_tree_add_uint(tree, f->hf, w->tvb, pos, 0, (uint32_t)f->def_int); break;
+    }
+    proto_item_append_text(ti, " (default, not sent)");
+    proto_item_set_generated(ti);
 }
 
 static void walk_table(walk_t *w, proto_tree *tree, const fbs_object *o, uint32_t pos, int hf)
@@ -347,23 +384,32 @@ static void walk_table(walk_t *w, proto_tree *tree, const fbs_object *o, uint32_
         const fbs_field *f = &o->fields[i];
         uint32_t fpos;
         r = fb_slot(&w->b, &t, f->offset, fbs_inline_size(schema, f->type.base, f->type.index), &fpos);
-        if (r == FB_ABSENT) continue;   /* shortcut: absent fields are not shown with their default */
+        if (r == FB_ABSENT) {
+            if (pref_defaults) add_default(w, tt, f, pos);
+            continue;
+        }
         if (r < 0) {
             bad(w, tt, r, pos, "Field outside its table");
             continue;
         }
-        if (f->type.base == FBS_VECTOR) walk_vector(w, tt, f, fpos);
-        else if (f->type.base == FBS_UNION) walk_union(w, tt, &t, f, fpos);
+        if (f->type.base == FBS_VECTOR) walk_vector(w, tt, &t, f, fpos);
+        else if (f->type.base == FBS_UNION) {
+            uint32_t tpos;
+            uint8_t type = 0;
+            /* the hidden <name>_type field sits in the vtable slot just before */
+            if (f->offset >= 6 && fb_slot(&w->b, &t, f->offset - 2, 1, &tpos) == FB_PRESENT) fb_u8(&w->b, tpos, &type);
+            walk_union(w, tt, f, type, fpos);
+        }
         else walk_value(w, tt, f->type.base, f->type.index, f->hf, fpos);
     }
     w->depth--;
 }
 
-/* data, if given, is the root type name ("Example.Monster"), like protobuf's message type. */
-static int dissect_fbf(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void *data)
+/* One buffer. root_type, if given, wins over the preference and the schema. */
+static int dissect_buffer(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, const char *root_type, bool prefixed)
 {
-    unsigned len = tvb_captured_length(tvb);
-    const char *want = data ? (const char *)data : (*pref_root_type ? pref_root_type : NULL);
+    unsigned whole = tvb_captured_length(tvb), len;
+    const char *want = root_type ? root_type : (*pref_root_type ? pref_root_type : NULL);
     int root = -1;
     uint32_t tpos;
     fb_res r;
@@ -372,6 +418,17 @@ static int dissect_fbf(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void
     col_clear(pinfo->cinfo, COL_INFO);
     proto_item *ti = proto_tree_add_item(tree, proto_fbf, tvb, 0, -1, ENC_NA);
     proto_tree *ft = proto_item_add_subtree(ti, ett_fbf);
+
+    if (prefixed && whole >= 4) {   /* flatbuffers' own size prefix: every offset counts from after it */
+        uint32_t size;
+        proto_item *si = proto_tree_add_item_ret_uint(ft, hf_fbf_size, tvb, 0, 4, ENC_LITTLE_ENDIAN, &size);
+        if (size > whole - 4)
+            proto_tree_add_expert_format(ft, pinfo, &ei_fbf_bad_offset, tvb, 0, 4, "Size %u, but only %u bytes follow", size, whole - 4);
+        else if (size < whole - 4)
+            proto_item_append_text(si, " (%u bytes after it are not part of the buffer)", whole - 4 - size);
+        tvb = tvb_new_subset_length(tvb, 4, MIN(size, whole - 4));
+    }
+    len = tvb_captured_length(tvb);
 
     walk_t w = { { tvb_get_ptr(tvb, 0, len), len }, tvb, pinfo, 0, { 0 }, 0 };
 
@@ -392,21 +449,46 @@ static int dissect_fbf(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void
 
     if (root < 0) {
         proto_tree_add_item(ft, hf_fbf_raw, tvb, 0, -1, ENC_NA);
-        return len;
+        return whole;
     }
 
     const fbs_object *o = &schema->objects[root];
     col_add_str(pinfo->cinfo, COL_INFO, o->name);
-    proto_tree_add_item(ft, hf_fbf_root_offset, tvb, 0, 4, ENC_LITTLE_ENDIAN);
+    if (len >= 4) proto_tree_add_item(ft, hf_fbf_root_offset, tvb, 0, 4, ENC_LITTLE_ENDIAN);
     if (schema->file_ident[0] && len >= 8 && memcmp(w.b.p + 4, schema->file_ident, 4) == 0)
         proto_tree_add_item(ft, hf_fbf_file_ident, tvb, 4, 4, ENC_ASCII);
     if ((r = fb_deref(&w.b, 0, &tpos)) != FB_PRESENT) {
         bad(&w, ft, r, 0, "Bad root offset");
         proto_tree_add_item(ft, hf_fbf_raw, tvb, 0, -1, ENC_NA);
-        return len;
+        return whole;
     }
     walk_table(&w, ft, o, tpos, o->hf);
-    return len;
+    return whole;
+}
+
+/* data, if given, is the root type name ("Example.Monster"), like protobuf's message type. */
+static int dissect_fbf(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void *data)
+{
+    return dissect_buffer(tvb, pinfo, tree, (const char *)data, pref_prefixed);
+}
+
+static int dissect_pdu(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void *data)
+{
+    return dissect_buffer(tvb, pinfo, tree, NULL, true);
+}
+
+/* shortcut: a size above 16 MB is taken for garbage, and the rest of the segment is shown as one broken buffer; raise it for bigger messages */
+static unsigned pdu_len(packet_info *pinfo, tvbuff_t *tvb, int offset, void *data)
+{
+    uint32_t size = tvb_get_letohl(tvb, offset);
+    return size > (1u << 24) ? (unsigned)tvb_reported_length_remaining(tvb, offset) : size + 4;
+}
+
+/* A stream has no message borders, so on TCP every buffer has to carry its size. data is TCP's own struct here, not a type name. */
+static int dissect_fbf_tcp(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void *data)
+{
+    tcp_dissect_pdus(tvb, pinfo, tree, true, 4, pdu_len, dissect_pdu, NULL);
+    return tvb_captured_length(tvb);
 }
 
 void proto_register_flatbuffers(void)
@@ -418,6 +500,8 @@ void proto_register_flatbuffers(void)
             "Offset of the root table", HFILL } },
         { &hf_fbf_file_ident, { "File identifier", "fbf.file_identifier", FT_STRING, BASE_NONE, NULL, 0x0,
             NULL, HFILL } },
+        { &hf_fbf_size, { "Size", "fbf.size", FT_UINT32, BASE_DEC, NULL, 0x0,
+            "Size prefix: bytes in the buffer after this field", HFILL } },
     };
     static int *ett[] = { &ett_fbf, &ett_fbf_table, &ett_fbf_vector };
     static ei_register_info ei[] = {
@@ -443,7 +527,13 @@ void proto_register_flatbuffers(void)
         "Full table name, e.g. MyGame.Monster. Empty: the schema's root_type, "
         "used only when the buffer's file_identifier matches", &pref_root_type);
 
+    prefs_register_bool_preference(m, "show_defaults", "Show fields that were not sent",
+        "FlatBuffers leaves out fields that have their default value. Show them, and let filters match them", &pref_defaults);
+    prefs_register_bool_preference(m, "size_prefixed", "UDP buffers start with their size",
+        "For buffers made with FinishSizePrefixed. On TCP this is always expected", &pref_prefixed);
+
     fbf_handle = register_dissector("fbf", dissect_fbf, proto_fbf);
+    fbf_tcp_handle = register_dissector("fbf.tcp", dissect_fbf_tcp, proto_fbf);
 }
 
 void proto_reg_handoff_flatbuffers(void)
@@ -451,6 +541,7 @@ void proto_reg_handoff_flatbuffers(void)
     static bool initialized;
     if (!initialized) {
         dissector_add_uint_range_with_preference("udp.port", "", fbf_handle);
+        dissector_add_uint_range_with_preference("tcp.port", "", fbf_tcp_handle);
         initialized = true;
     }
     load_schema();

@@ -304,7 +304,7 @@ fbs_schema *fbs_schema_load(const uint8_t *data, size_t len, char **err)
         if ((copied += n) > FBS_MAX_ENTRIES) FAIL("schema too large");
         o->nfields = n;
         o->fields = g_new0(fbs_field, n);
-        /* Field: name 0, type 1, id 2, offset 3 */
+        /* Field: name 0, type 1, id 2, offset 3, default_integer 4, default_real 5, optional 11 */
         for (unsigned j = 0; j < n; j++) {
             fbs_field *f = &o->fields[j];
             f->hf = -1;
@@ -316,6 +316,12 @@ fbs_schema *fbs_schema_load(const uint8_t *data, size_t len, char **err)
             f->id = (uint16_t)v;
             if (!r_uint(&b, &ft, 3, 2, 0, &v)) FAIL("bad offset of %s.%s", o->name, f->name);
             f->offset = (uint16_t)v;
+            if (!r_uint(&b, &ft, 4, 8, 0, &v)) FAIL("bad default of %s.%s", o->name, f->name);
+            f->def_int = (int64_t)v;
+            if (!r_uint(&b, &ft, 5, 8, 0, &v)) FAIL("bad default of %s.%s", o->name, f->name);
+            memcpy(&f->def_real, &v, sizeof v);
+            if (!r_uint(&b, &ft, 11, 1, 0, &v)) FAIL("bad field %s.%s", o->name, f->name);
+            f->optional = v != 0;
         }
         o->hf = -1;
     }

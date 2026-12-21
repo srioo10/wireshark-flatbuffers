@@ -13,7 +13,7 @@
 void proto_register_flatbuffers(void);
 void proto_reg_handoff_flatbuffers(void);
 
-WS_DLL_PUBLIC_DEF const char plugin_version[] = "0.1.0";
+WS_DLL_PUBLIC_DEF const char plugin_version[] = "0.2.0";
 WS_DLL_PUBLIC_DEF const int plugin_want_major = WIRESHARK_VERSION_MAJOR;
 WS_DLL_PUBLIC_DEF const int plugin_want_minor = WIRESHARK_VERSION_MINOR;
 

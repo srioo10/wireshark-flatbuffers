@@ -71,6 +71,9 @@ In the Wireshark GUI, set the schema under Preferences > Protocols > FlatBuffers
 | `fbf.bfbs_file` | Path to the `.bfbs` schema. `.fbs` text schemas are not read yet; convert them with `flatc --binary --schema`. |
 | `fbf.root_type` | Table to decode the buffer as, such as `Example.Weapon`. Empty means the schema's `root_type`, used only when the buffer's file identifier matches. |
 | `fbf.udp.port` | UDP port(s) that carry one FlatBuffer per datagram. |
+| `fbf.tcp.port` | TCP port(s) that carry size-prefixed FlatBuffers. They are put back together however the stream was cut up. |
+| `fbf.size_prefixed` | UDP buffers start with their size too. |
+| `fbf.show_defaults` | Also show the fields that were not sent. FlatBuffers leaves out any value equal to its default, so without this `mana == 150` finds nothing when 150 is the default. |
 
 Another dissector can hand a payload to the `fbf` handle and pass the root type name as `data`: `call_dissector_with_data(find_dissector("fbf"), tvb, pinfo, tree, "Example.Weapon")`.
 
@@ -86,19 +89,18 @@ Packets and schemas are both treated as untrusted. Every read is bounds-checked,
 make test         # needs tshark, flatc and python3 with scapy
 ```
 
-`tests/run_tests.sh` encodes the fixtures with `flatc`, wraps them in pcaps, runs `tshark` with the freshly built plugin and checks its output: 52 checks, including 2000 randomly mutated buffers, 60 mutated schemas, a schema whose struct holds itself, and a packet built to multiply warnings, that must not raise a Wireshark exception. The tests use their own plugin and config folders, so your own Wireshark setup is not touched. CI runs them on Ubuntu on every push.
+`tests/run_tests.sh` encodes the fixtures with `flatc`, wraps them in pcaps, runs `tshark` with the freshly built plugin and checks its output: 68 checks, including 3000 randomly mutated buffers, a TCP stream cut up at bad places, 60 mutated schemas, a schema whose struct holds itself, and a packet built to multiply warnings, that must not raise a Wireshark exception. The tests use their own plugin and config folders, so your own Wireshark setup is not touched. CI runs them on Ubuntu on every push.
 
 ## Limits
 
 - `.fbs` text schemas are not read. Run `flatc --binary --schema` first.
-- Absent fields are not shown with their default values.
-- Not supported yet: vectors of unions, unions of strings, 64-bit vectors and offsets, size-prefixed buffers, enums with 64-bit underlying types (shown as plain numbers).
-- One schema at a time. UDP only, one buffer per datagram, no TCP framing.
-- Tested with tshark 4.6 on Fedora 44 and Ubuntu (CI). Not tried in the Wireshark GUI, on Windows or on macOS.
+- Not supported yet: 64-bit vectors and offsets, enums with 64-bit underlying types (shown as plain numbers).
+- One schema at a time. On UDP, one buffer per datagram. On TCP, every buffer needs a size prefix (`FinishSizePrefixed`), and sizes above 16 MB count as garbage.
+- Tested with tshark 4.6 on Ubuntu; the first version also on Fedora 44. Not tried in the Wireshark GUI, on Windows or on macOS.
 
 ## Status
 
-Prototype, version 0.1.0. It decodes the test schemas correctly and survives the fuzz checks, but nobody has used it on real traffic yet. The longer-term aim is to propose it for `epan/dissectors` upstream.
+Prototype, version 0.2.0. It decodes the test schemas correctly and survives the fuzz checks, but nobody has used it on real traffic yet. The longer-term aim is to propose it for `epan/dissectors` upstream.
 
 ## Licence
 

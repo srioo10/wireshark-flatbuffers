@@ -23,6 +23,8 @@ python3 -c 'print("{name:\"d\",boss:" * 40 + "{hp:1}" + "}" * 40)' > $OUT/deep.j
 "$FLATC" -b -o $OUT tests/monster.fbs $OUT/deep.json &&
 "$FLATC" --binary --schema -o $OUT tests/structs.fbs &&
 "$FLATC" -b -o $OUT tests/structs.fbs tests/structs.json &&
+"$FLATC" --binary --schema -o $OUT tests/unions.fbs &&
+"$FLATC" -b -o $OUT tests/unions.fbs tests/unions.json &&
 python3 tests/make_cases.py $OUT || { echo "fixture generation failed"; exit 2; }
 
 pass=0 fail=0
@@ -136,11 +138,38 @@ sf() { ts -o fbf.bfbs_file:$1 -r $OUT/structs.pcap -T fields -E occurrence=a -E 
 check "struct as a union member" "1,3,7|2,4,9" "$(sf $S2 -e fbf.T.In.x -e fbf.T.In.y)"
 check "a struct that holds itself ends quickly" "yes" "$( (( $(secs sf $OUT/cycle.bfbs -V) < 10 )) && echo yes)"
 
+echo "== unions in vectors, strings in unions"
+uf() { ts -o fbf.bfbs_file:$OUT/unions.bfbs -r $OUT/unions.pcap "$@"; }
+check "vector of unions"      "5,9|1|2" "$(uf -T fields -E occurrence=a -E aggregator=, -E separator='|' -e fbf.V.Hit.damage -e fbf.V.Move.x -e fbf.V.Move.y)"
+has "string in a vector of unions" "events: ouch" "$(uf -V)"
+has "string union"            "last: bye"        "$(uf -V)"
+check "nothing left undecoded" ""                "$(uf -T fields -e _ws.expert.message)"
+
+echo "== defaults"
+d=fbf.V.Log
+check "off: not shown"        "||"               "$(uf -T fields -E separator='|' -e $d.speed -e $d.lives -e $d.debt)"
+check "on: float, ubyte, long" "2.5|3|-5"        "$(uf -o fbf.show_defaults:TRUE -T fields -E separator='|' -e $d.speed -e $d.lives -e $d.debt)"
+check "an optional field has no default" ""      "$(uf -o fbf.show_defaults:TRUE -T fields -e $d.luck)"
+has "a default says so"       "mana: 150 (default, not sent)" "$(ts -o fbf.show_defaults:TRUE -o fbf.bfbs_file:$SCHEMA -r $OUT/cases.pcap -Y frame.number==1 -V)"
+
+echo "== size prefix and TCP"
+pf() { ts -o fbf.bfbs_file:$SCHEMA -o fbf.size_prefixed:TRUE -r $OUT/prefixed.pcap -T fields -E occurrence=a -E aggregator=, -E separator='|' -Y frame.number==$1 "${@:2}"; }
+check "size prefix on UDP"    "300,900"          "$(pf 1 -e $M.hp)"
+check "bytes after the buffer" "300,900"         "$(pf 2 -e $M.hp)"
+has "cut short"               "but only 76 bytes follow" "$(pf 3 -e _ws.expert.message)"
+tf() { ts -o fbf.tcp.port:7777 -o fbf.bfbs_file:$SCHEMA -r $OUT/stream.pcap "$@"; }
+check "three buffers out of one TCP stream" "392,908,392" "$(tf -Y 'fbf.size < 5000' -T fields -e fbf.size | paste -sd,)"
+check "and what is in them"   "3:300,900 5:300,900" "$(tf -Y "$M.hp == 900" -T fields -E occurrence=a -E aggregator=, -E separator=: -e frame.number -e $M.hp | paste -sd' ')"
+has "a size that makes no sense" "but only 36 bytes follow" "$(tf -Y frame.number==6 -T fields -e _ws.expert.message)"
+check "no exceptions"         ""                 "$(tf -Y "$EXC" -T fields -e frame.number)$(pf 4 -e _ws.malformed)"
+
 echo "== fuzz"
 start=$(date +%s)
-fz=$(ts -o fbf.bfbs_file:$SCHEMA -r $OUT/fuzz.pcap -Y "$EXC" -T fields -e frame.number); rc=$?
+fz=$(ts -o fbf.show_defaults:TRUE -o fbf.bfbs_file:$SCHEMA -r $OUT/fuzz.pcap -Y "$EXC" -T fields -e frame.number); rc=$?
 check "2000 mutated buffers: exit 0" "0" "$rc"
 check "2000 mutated buffers: no exceptions" "" "$fz"
+fz=$(ts -o fbf.show_defaults:TRUE -o fbf.bfbs_file:$OUT/unions.bfbs -r $OUT/fuzz_unions.pcap -Y "$EXC" -T fields -e frame.number); rc=$?
+check "1000 mutated buffers with unions" "0|" "$rc|$fz"
 echo "     ($(( $(date +%s) - start ))s)"
 
 crashes=0
